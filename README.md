@@ -23,8 +23,36 @@ go build -o vulnscan ./cmd/vulnscan
 ```
 
 Opções: `--dados DIR` aponta outro diretório de índice (padrão: pasta de
-configuração do usuário, `vulnscan/`); `coletar --ecossistemas Go,npm,PyPI`
-limita os ecossistemas do OSV (útil na primeira coleta: npm é grande).
+configuração do usuário, `vulnscan/`); `coletar --ecossistemas ...` escolhe
+os ecossistemas do OSV (padrão leve `Go,npm,PyPI`; aceita apelidos como
+`java`, `rust`, `php`, `flutter` e o valor `todos`).
+
+## Ecossistemas e manifestos
+
+| Ecossistema (OSV) | Linguagem | Manifesto lido no scan |
+|---|---|---|
+| Go | Go | `go.mod` |
+| npm | JavaScript/TypeScript — **inclui React** (`react`, `react-dom` são pacotes npm comuns) | `package-lock.json`, senão `package.json` |
+| PyPI | Python | coleta disponível; manifesto ainda não lido |
+| Maven | Java/Kotlin | `gradle.lockfile`, senão `pom.xml` (propriedades `${...}` simples resolvidas) |
+| NuGet | .NET/C# | `packages.lock.json`, senão `*.csproj` |
+| crates.io | Rust | `Cargo.lock`, senão `Cargo.toml` |
+| RubyGems | Ruby | `Gemfile.lock` |
+| Packagist | PHP | `composer.lock`, senão `composer.json` |
+| Pub | Dart/Flutter | `pubspec.lock`, senão `pubspec.yaml` |
+| Hex | Elixir | `mix.lock` |
+
+Lock tem versão exata; manifesto sem lock declara faixa — a versão base é
+usada e o achado nasce marcado **incerto**. Se o projeto tem manifesto de
+um ecossistema que não foi coletado, o relatório **avisa** e sugere o
+comando de coleta, em vez de silenciar.
+
+Tamanhos da primeira coleta (medidos em 25 dez 2026, `all.zip` do OSV):
+Pub ~26 KB (14 registros) e Hex ~1,5 MB são pequenos; NuGet ~2,9 MB,
+crates.io ~4,2 MB, RubyGems ~5,5 MB, Maven ~10,9 MB, Packagist ~11,6 MB,
+Go ~13,4 MB, PyPI ~39 MB; npm é o maior (centenas de milhares de
+registros). Por isso o padrão é leve e `--ecossistemas todos` avisa antes.
+Depois da primeira, toda coleta é só o diff.
 
 ## O que ele faz
 
@@ -35,14 +63,15 @@ limita os ecossistemas do OSV (útil na primeira coleta: npm é grande).
     novo/atualizado/removido/inalterado.
   - **EPSS** (probabilidade de exploração, FIRST): CSV diário; se o
     `score_date` é o mesmo, nada é reprocessado; diff por CVE.
-  - **OSV.dev** por ecossistema (Go, npm, PyPI): primeira coleta via
+  - **OSV.dev** por ecossistema (Go, npm, PyPI, Maven, NuGet, crates.io,
+    RubyGems, Packagist, Pub, Hex): primeira coleta via
     `all.zip` do ecossistema; depois, o `modified_id.csv` diz quais
     registros mudaram e só esses são baixados, um a um; registro que
     some da lista é removido do índice.
   - Cada coleta imprime o diff por fonte (novos/atualizados/removidos/
     inalterados) e grava atomicamente (tmp + rename), com trava contra
     coleta concorrente.
-- **Scan local** — lê `go.mod` e `package.json`/`package-lock.json`,
+- **Scan local** — lê os manifestos da tabela acima (React via npm),
   cruza pacote+versão com as faixas afetadas do OSV e enriquece cada
   achado com KEV (explorado) e EPSS. Relatório priorizado:
   **CRÍTICO** (KEV ou EPSS ≥ 0,5), **ALTO** (≥ 0,1), **MÉDIO** (≥ 0,01),
@@ -70,14 +99,18 @@ versões das suas dependências nunca são enviados a ninguém.
 
 ## Limitações honestas
 
-- Só **dependências declaradas** (`go.mod`, `package.json`/lock). Não
+- Só **dependências declaradas** nos manifestos da tabela. Não
   analisa o seu código ainda — essa é a próxima peça (modelo especialista
   local consultando este índice).
 - Faixas de versão muito complexas ou só-GIT geram achado incerto.
-- `package.json` sem lock usa a versão base da faixa declarada
-  (`^1.5.0` → 1.5.0); com lock, usa a versão resolvida (mais fiel).
+- Manifesto sem lock usa a versão base da faixa declarada
+  (`^1.5.0` → 1.5.0) e marca incerteza; com lock, usa a versão
+  resolvida (mais fiel). Propriedade de `pom.xml` não resolvível e
+  versão gerenciada fora do arquivo também viram incerteza.
 - Primeira coleta do npm baixa um zip grande (centenas de milhares de
   registros); use `--ecossistemas Go` se só precisa de Go.
+- PyPI é coletável, mas `requirements.txt`/`pyproject.toml` ainda não
+  são lidos no scan.
 
 ## Roadmap
 
@@ -85,7 +118,8 @@ versões das suas dependências nunca são enviados a ninguém.
    para explicar achados e varrer código por padrões CWE.
 2. Alerta quando surgir CVE novo (principalmente KEV) em pacote que você
    usa — o histórico de diff da coleta já é a base disso.
-3. Mais ecossistemas e manifestos (PyPI/requirements, Cargo, Maven).
+3. Manifesto Python (`requirements.txt`/`pyproject.toml`) e mais
+   ecossistemas do OSV conforme a demanda.
 
 ## Testes
 
@@ -96,4 +130,6 @@ go test ./...
 Fixtures locais (httptest) cobrem coleta inicial, segunda coleta sem
 mudança (304 → zero gravações), diff com novo/atualizado/removido,
 download só do registro OSV que mudou, scan priorizado de go.mod e
-package.json, comparação de versões e erro sem índice.
+package.json, parse de todos os manifestos novos, React via npm, aviso
+de ecossistema não coletado, validação de `--ecossistemas`, comparação
+de versões e erro sem índice.

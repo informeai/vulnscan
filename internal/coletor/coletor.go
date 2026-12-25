@@ -31,8 +31,69 @@ const (
 	BaseOSV = "https://osv-vulnerabilities.storage.googleapis.com"
 )
 
-// Ecossistemas padrão do OSV.
+// Ecossistemas padrão do OSV (coleta leve). React entra via npm:
+// react/react-dom são pacotes npm comuns, sem ecossistema próprio.
 var EcossistemasPadrao = []string{"Go", "npm", "PyPI"}
+
+// EcossistemasSuportados são os nomes oficiais no storage do OSV
+// (verificados em 25 dez 2026: modified_id.csv responde 200 em todos).
+// npm e Maven são os maiores; Pub e Hex, os menores.
+var EcossistemasSuportados = []string{
+	"Go", "npm", "PyPI", // padrão leve
+	"Maven",     // Java/Kotlin (pom.xml, gradle.lockfile)
+	"NuGet",     // .NET/C# (packages.lock.json, .csproj)
+	"crates.io", // Rust (Cargo.lock)
+	"RubyGems",  // Ruby (Gemfile.lock)
+	"Packagist", // PHP (composer.lock)
+	"Pub",       // Dart/Flutter (pubspec.lock)
+	"Hex",       // Elixir (mix.lock)
+}
+
+// apelidos aceitos na flag, mapeados para o nome oficial do OSV.
+var apelidos = map[string]string{
+	"go": "Go", "npm": "npm", "node": "npm", "react": "npm",
+	"pypi": "PyPI", "python": "PyPI",
+	"maven": "Maven", "java": "Maven", "kotlin": "Maven",
+	"nuget": "NuGet", "dotnet": "NuGet", ".net": "NuGet", "csharp": "NuGet", "c#": "NuGet",
+	"crates.io": "crates.io", "crates": "crates.io", "rust": "crates.io", "cargo": "crates.io",
+	"rubygems": "RubyGems", "ruby": "RubyGems", "gem": "RubyGems",
+	"packagist": "Packagist", "php": "Packagist", "composer": "Packagist",
+	"pub": "Pub", "dart": "Pub", "flutter": "Pub",
+	"hex": "Hex", "elixir": "Hex",
+}
+
+// ValidarEcossistemas normaliza a lista da flag --ecossistemas:
+// aceita nomes oficiais, apelidos por linguagem e "todos".
+// Lista vazia devolve o padrão leve.
+func ValidarEcossistemas(entrada []string) ([]string, error) {
+	if len(entrada) == 0 {
+		return EcossistemasPadrao, nil
+	}
+	vistos := map[string]bool{}
+	var saida []string
+	for _, item := range entrada {
+		nome := strings.TrimSpace(item)
+		if nome == "" {
+			continue
+		}
+		if strings.EqualFold(nome, "todos") || strings.EqualFold(nome, "all") {
+			return EcossistemasSuportados, nil
+		}
+		oficial, ok := apelidos[strings.ToLower(nome)]
+		if !ok {
+			return nil, fmt.Errorf("ecossistema desconhecido: %q (suportados: %s; ou \"todos\")",
+				nome, strings.Join(EcossistemasSuportados, ", "))
+		}
+		if !vistos[oficial] {
+			vistos[oficial] = true
+			saida = append(saida, oficial)
+		}
+	}
+	if len(saida) == 0 {
+		return EcossistemasPadrao, nil
+	}
+	return saida, nil
+}
 
 // Coletor guarda cliente e bases (trocáveis nos testes).
 type Coletor struct {
@@ -63,8 +124,10 @@ type Relatorio struct {
 // Coletar atualiza o índice a partir das fontes, só com o diff.
 func (c *Coletor) Coletar(idx *indice.Indice, ecossistemas []string) (*Relatorio, error) {
 	rel := &Relatorio{Fontes: map[string]indice.Diff{}}
-	if len(ecossistemas) == 0 {
-		ecossistemas = EcossistemasPadrao
+	var err error
+	ecossistemas, err = ValidarEcossistemas(ecossistemas)
+	if err != nil {
+		return rel, err
 	}
 	if diff, nota, err := c.coletarKEV(idx); err != nil {
 		return rel, fmt.Errorf("KEV: %w", err)

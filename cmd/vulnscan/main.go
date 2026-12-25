@@ -54,8 +54,14 @@ Uso:
   vulnscan status [--dados DIR]
 
 coletar   baixa/atualiza o índice (CISA KEV, EPSS, OSV) só com o diff
-escanear  lê go.mod / package.json(+lock) e cruza com o índice, priorizado
-status    mostra fontes, contagens e o diff da última coleta`)
+escanear  lê os manifestos do projeto e cruza com o índice, priorizado
+status    mostra fontes, contagens e o diff da última coleta
+
+Ecossistemas OSV: Go, npm (inclui React), PyPI, Maven (Java), NuGet (.NET),
+crates.io (Rust), RubyGems (Ruby), Packagist (PHP), Pub (Dart/Flutter),
+Hex (Elixir). Padrão leve: Go,npm,PyPI. "todos" coleta todos — atenção:
+npm e Maven são grandes na primeira coleta (centenas de milhares /
+milhares de registros); Pub e Hex são pequenos.`)
 }
 
 func abrirIndice(dados string) (*indice.Indice, error) {
@@ -72,9 +78,20 @@ func abrirIndice(dados string) (*indice.Indice, error) {
 func cmdColetar(args []string) error {
 	fs := flag.NewFlagSet("coletar", flag.ContinueOnError)
 	dados := fs.String("dados", "", "diretório do índice (padrão: config do usuário)")
-	ecos := fs.String("ecossistemas", "", "ecossistemas OSV separados por vírgula (padrão Go,npm,PyPI)")
+	ecos := fs.String("ecossistemas", "", "ecossistemas OSV separados por vírgula, ou \"todos\" (padrão leve Go,npm,PyPI; npm/Maven são grandes)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	var lista []string
+	if *ecos != "" {
+		lista = strings.Split(*ecos, ",")
+	}
+	lista, err := coletor.ValidarEcossistemas(lista)
+	if err != nil {
+		return err
+	}
+	if len(lista) == len(coletor.EcossistemasSuportados) {
+		fmt.Println("Coletando TODOS os ecossistemas: a primeira coleta do npm e do Maven é grande; as seguintes são só o diff.")
 	}
 	idx, err := abrirIndice(*dados)
 	if err != nil {
@@ -85,10 +102,6 @@ func cmdColetar(args []string) error {
 		return err
 	}
 	defer destravar()
-	var lista []string
-	if *ecos != "" {
-		lista = strings.Split(*ecos, ",")
-	}
 	rel, err := coletor.Novo().Coletar(idx, lista)
 	if err != nil {
 		return err
@@ -101,7 +114,7 @@ func cmdColetar(args []string) error {
 	fmt.Println("Coleta concluída (só o diff foi baixado/gravado):")
 	for _, nome := range nomes {
 		d := rel.Fontes[nome]
-		fmt.Printf("  %-10s novos %d · atualizados %d · removidos %d · inalterados %d\n",
+		fmt.Printf("  %-16s novos %d · atualizados %d · removidos %d · inalterados %d\n",
 			nome, d.Novos, d.Atualizados, d.Removidos, d.Inalterados)
 	}
 	for _, nota := range rel.Notas {
@@ -160,6 +173,12 @@ func cmdEscanear(args []string) error {
 		return enc.Encode(rel)
 	}
 	fmt.Printf("Projeto: %s\nDependências analisadas: %d\n\n", rel.Projeto, rel.Dependencias)
+	for _, aviso := range rel.Avisos {
+		fmt.Println("⚠", aviso)
+	}
+	if len(rel.Avisos) > 0 {
+		fmt.Println()
+	}
 	if len(rel.Achados) == 0 {
 		fmt.Println("Nenhuma vulnerabilidade conhecida nas dependências declaradas. ✔")
 		return nil
@@ -167,7 +186,7 @@ func cmdEscanear(args []string) error {
 	contagem := map[string]int{}
 	for _, a := range rel.Achados {
 		contagem[a.Severidade]++
-		linha := fmt.Sprintf("%-8s %s %s → %s", a.Severidade, a.Pacote, a.Versao, a.ID)
+		linha := fmt.Sprintf("%-8s [%s] %s %s → %s", a.Severidade, a.Ecossistema, a.Pacote, a.Versao, a.ID)
 		if a.KEV {
 			linha += " (KEV: explorado de verdade)"
 		}
@@ -178,7 +197,7 @@ func cmdEscanear(args []string) error {
 			linha += " corrigir para " + a.Corrigida
 		}
 		if a.Incerto {
-			linha += " [incerto: faixa de versão complexa, confira manualmente]"
+			linha += " [incerto: versão/faixa não exata, confira manualmente]"
 		}
 		fmt.Println(linha)
 		if a.Resumo != "" {
@@ -212,7 +231,7 @@ func cmdStatus(args []string) error {
 	sort.Strings(nomes)
 	for _, nome := range nomes {
 		f := idx.Meta.Fontes[nome]
-		fmt.Printf("  %-10s %7d registros", nome, f.Contagem)
+		fmt.Printf("  %-16s %7d registros", nome, f.Contagem)
 		if f.Versao != "" && !strings.HasPrefix(nome, "osv-") {
 			fmt.Printf(" · versão %s", f.Versao)
 		}

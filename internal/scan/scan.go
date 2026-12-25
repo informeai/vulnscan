@@ -1,6 +1,9 @@
 // Package scan lê as dependências declaradas de um projeto (go.mod,
-// package.json/package-lock.json) e cruza com o índice local,
-// enriquecendo com KEV e EPSS. Nada sai da máquina.
+// package.json/package-lock.json — React entra via npm —, pom.xml,
+// gradle.lockfile, packages.lock.json/.csproj, Cargo.lock/.toml,
+// Gemfile.lock, composer.lock/.json, pubspec.lock/.yaml, mix.lock) e
+// cruza com o índice local, enriquecendo com KEV e EPSS. Nada sai da
+// máquina.
 package scan
 
 import (
@@ -17,10 +20,11 @@ import (
 
 // Dependencia declarada num projeto.
 type Dependencia struct {
-	Pacote      string `json:"pacote"`
-	Versao      string `json:"versao"`
-	Ecossistema string `json:"ecossistema"` // Go, npm
-	Origem      string `json:"origem"`      // go.mod, package-lock.json...
+	Pacote        string `json:"pacote"`
+	Versao        string `json:"versao"`
+	Ecossistema   string `json:"ecossistema"`              // Go, npm, Maven, NuGet, crates.io...
+	Origem        string `json:"origem"`                   // go.mod, package-lock.json, pom.xml...
+	VersaoIncerta bool   `json:"versao_incerta,omitempty"` // faixa declarada, sem lock
 }
 
 // Achado é uma vulnerabilidade encontrada numa dependência.
@@ -44,6 +48,7 @@ type Relatorio struct {
 	Projeto      string   `json:"projeto"`
 	Dependencias int      `json:"dependencias_analisadas"`
 	Achados      []Achado `json:"achados"`
+	Avisos       []string `json:"avisos,omitempty"`
 }
 
 // LerDependencias lê go.mod e package.json/package-lock.json do diretório.
@@ -62,8 +67,11 @@ func LerDependencias(dir string) ([]Dependencia, error) {
 		achou = true
 		deps = append(deps, lerPackageJSON(dados)...)
 	}
+	novas, achouNovos := lerManifestosNovos(dir)
+	deps = append(deps, novas...)
+	achou = achou || achouNovos
 	if !achou {
-		return nil, fmt.Errorf("nenhum go.mod, package.json ou package-lock.json em %s", dir)
+		return nil, fmt.Errorf("nenhum manifesto conhecido em %s (go.mod, package.json/lock, pom.xml, gradle.lockfile, packages.lock.json, .csproj, Cargo.lock/.toml, Gemfile.lock, composer.lock/.json, pubspec.lock/.yaml, mix.lock)", dir)
 	}
 	// Remove duplicadas (pacote+versão+ecossistema).
 	vistas := map[string]bool{}
@@ -119,10 +127,12 @@ func lerPackageJSON(dados []byte) []Dependencia {
 	}
 	var deps []Dependencia
 	for nome, faixa := range pkg.Dependencies {
-		deps = append(deps, Dependencia{Pacote: nome, Versao: limparFaixaNPM(faixa), Ecossistema: "npm", Origem: "package.json"})
+		versao, incerta := limparFaixa(faixa)
+		deps = append(deps, Dependencia{Pacote: nome, Versao: versao, Ecossistema: "npm", Origem: "package.json", VersaoIncerta: incerta})
 	}
 	for nome, faixa := range pkg.DevDependencies {
-		deps = append(deps, Dependencia{Pacote: nome, Versao: limparFaixaNPM(faixa), Ecossistema: "npm", Origem: "package.json (dev)"})
+		versao, incerta := limparFaixa(faixa)
+		deps = append(deps, Dependencia{Pacote: nome, Versao: versao, Ecossistema: "npm", Origem: "package.json (dev)", VersaoIncerta: incerta})
 	}
 	return deps
 }
@@ -158,22 +168,6 @@ func lerPackageLock(dados []byte) []Dependencia {
 	return deps
 }
 
-// limparFaixaNPM extrai a versão base de faixas simples (^1.2.3, ~1.2.3,
-// >=1.2.3, 1.2.3). Faixas complexas voltam como estão e o scan marca
-// incerteza em vez de fingir precisão.
-func limparFaixaNPM(faixa string) string {
-	f := strings.TrimSpace(faixa)
-	f = strings.TrimPrefix(f, "^")
-	f = strings.TrimPrefix(f, "~")
-	f = strings.TrimPrefix(f, ">=")
-	f = strings.TrimPrefix(f, "=")
-	f = strings.TrimSpace(f)
-	if i := strings.IndexAny(f, " |<"); i >= 0 {
-		f = f[:i]
-	}
-	return f
-}
-
 // Escanear cruza as dependências com o índice e prioriza os achados.
 func Escanear(idx *indice.Indice, dir string) (*Relatorio, error) {
 	if !idx.Existe() {
@@ -188,16 +182,27 @@ func Escanear(idx *indice.Indice, dir string) (*Relatorio, error) {
 	for eco, registros := range idx.OSV {
 		for _, reg := range registros {
 			for _, af := range reg.Afetados {
-				chave := eco + "|" + af.Pacote
+				chave := eco + "|" + normalizarNome(eco, af.Pacote)
 				porPacote[chave] = append(porPacote[chave], reg)
 			}
 		}
 	}
 	rel := &Relatorio{Projeto: dir, Dependencias: len(deps)}
+	// Avisa (não silencia) ecossistema do projeto sem coleta no índice.
+	avisados := map[string]bool{}
 	for _, dep := range deps {
-		for _, reg := range porPacote[dep.Ecossistema+"|"+dep.Pacote] {
+		if len(idx.OSV[dep.Ecossistema]) == 0 && !avisados[dep.Ecossistema] {
+			avisados[dep.Ecossistema] = true
+			rel.Avisos = append(rel.Avisos, fmt.Sprintf(
+				"ecossistema %s não coletado no índice: dependências dele não foram verificadas; rode `vulnscan coletar --ecossistemas %s`",
+				dep.Ecossistema, dep.Ecossistema))
+		}
+	}
+	sort.Strings(rel.Avisos)
+	for _, dep := range deps {
+		for _, reg := range porPacote[dep.Ecossistema+"|"+normalizarNome(dep.Ecossistema, dep.Pacote)] {
 			for _, af := range reg.Afetados {
-				if af.Pacote != dep.Pacote {
+				if normalizarNome(dep.Ecossistema, af.Pacote) != normalizarNome(dep.Ecossistema, dep.Pacote) {
 					continue
 				}
 				res := versao.Avaliar(dep.Versao, af.Faixas, af.Versoes)
@@ -207,7 +212,7 @@ func Escanear(idx *indice.Indice, dir string) (*Relatorio, error) {
 				achado := Achado{
 					Pacote: dep.Pacote, Versao: dep.Versao, Ecossistema: dep.Ecossistema,
 					ID: idPreferido(reg), Aliases: reg.Aliases, Resumo: reg.Resumo,
-					Corrigida: res.Corrigida, Incerto: res.Incerta && !res.Afetada,
+					Corrigida: res.Corrigida, Incerto: dep.VersaoIncerta || (res.Incerta && !res.Afetada),
 				}
 				for _, alias := range append([]string{reg.ID}, reg.Aliases...) {
 					if _, ok := idx.KEV[alias]; ok {
@@ -246,6 +251,14 @@ func Escanear(idx *indice.Indice, dir string) (*Relatorio, error) {
 		return a.Pacote < b.Pacote
 	})
 	return rel, nil
+}
+
+// normalizarNome: NuGet e Packagist não distinguem caixa no nome.
+func normalizarNome(eco, nome string) string {
+	if eco == "NuGet" || eco == "Packagist" {
+		return strings.ToLower(nome)
+	}
+	return nome
 }
 
 func idPreferido(reg indice.RegistroOSV) string {
