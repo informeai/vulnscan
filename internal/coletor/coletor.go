@@ -124,6 +124,7 @@ type Relatorio struct {
 // Coletar atualiza o índice a partir das fontes, só com o diff.
 func (c *Coletor) Coletar(idx *indice.Indice, ecossistemas []string) (*Relatorio, error) {
 	rel := &Relatorio{Fontes: map[string]indice.Diff{}}
+	idx.Mudancas = nil // diff detalhado desta coleta, para `alertas`
 	var err error
 	ecossistemas, err = ValidarEcossistemas(ecossistemas)
 	if err != nil {
@@ -231,8 +232,10 @@ func (c *Coletor) coletarKEV(idx *indice.Indice) (indice.Diff, string, error) {
 		novo[e.CVE] = e
 		if antigo, ok := idx.KEV[e.CVE]; !ok {
 			diff.Novos++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "kev", ID: e.CVE, Tipo: "novo", Quando: agora})
 		} else if antigo.Hash != e.Hash {
 			diff.Atualizados++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "kev", ID: e.CVE, Tipo: "atualizado", Quando: agora})
 		} else {
 			diff.Inalterados++
 		}
@@ -240,6 +243,7 @@ func (c *Coletor) coletarKEV(idx *indice.Indice) (indice.Diff, string, error) {
 	for cve := range idx.KEV {
 		if _, ok := novo[cve]; !ok {
 			diff.Removidos++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "kev", ID: cve, Tipo: "removido", Quando: agora})
 		}
 	}
 	idx.KEV = novo
@@ -410,6 +414,7 @@ func (c *Coletor) coletarOSV(idx *indice.Indice, eco string) (indice.Diff, strin
 			}
 			registros[reg.ID] = reg
 			diff.Novos++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "osv-" + eco, ID: reg.ID, Tipo: "novo", Quando: agora})
 		}
 		idx.OSV[eco] = registros
 		meta.ETag, meta.LastModified = etag, lastMod
@@ -453,9 +458,11 @@ func (c *Coletor) coletarOSV(idx *indice.Indice, eco string) (indice.Diff, strin
 		if antigo, ok := registros[id]; !ok {
 			paraBaixar = append(paraBaixar, id)
 			diff.Novos++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "osv-" + eco, ID: id, Tipo: "novo", Quando: agora})
 		} else if antigo.Modificado != modificado {
 			paraBaixar = append(paraBaixar, id)
 			diff.Atualizados++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "osv-" + eco, ID: id, Tipo: "atualizado", Quando: agora})
 		} else {
 			diff.Inalterados++
 		}
@@ -464,6 +471,7 @@ func (c *Coletor) coletarOSV(idx *indice.Indice, eco string) (indice.Diff, strin
 		if _, ok := remoto[id]; !ok {
 			delete(registros, id)
 			diff.Removidos++
+			idx.Mudancas = append(idx.Mudancas, indice.Mudanca{Fonte: "osv-" + eco, ID: id, Tipo: "removido", Quando: agora})
 		}
 	}
 	sort.Strings(paraBaixar)

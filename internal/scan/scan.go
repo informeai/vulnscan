@@ -2,8 +2,8 @@
 // package.json/package-lock.json — React entra via npm —, pom.xml,
 // gradle.lockfile, packages.lock.json/.csproj, Cargo.lock/.toml,
 // Gemfile.lock, composer.lock/.json, pubspec.lock/.yaml, mix.lock) e
-// cruza com o índice local, enriquecendo com KEV e EPSS. Nada sai da
-// máquina.
+// as presentes como .jar no projeto (ver jar.go), e cruza com o
+// índice local, enriquecendo com KEV e EPSS. Nada sai da máquina.
 package scan
 
 import (
@@ -70,8 +70,13 @@ func LerDependencias(dir string) ([]Dependencia, error) {
 	novas, achouNovos := lerManifestosNovos(dir)
 	deps = append(deps, novas...)
 	achou = achou || achouNovos
+	// Jars presentes no projeto (legado sem manifesto): somam às deps
+	// e, sozinhos, já contam como manifesto encontrado.
+	jars, achouJars := LerJars(dir)
+	deps = append(deps, jars...)
+	achou = achou || achouJars
 	if !achou {
-		return nil, fmt.Errorf("nenhum manifesto conhecido em %s (go.mod, package.json/lock, pom.xml, gradle.lockfile, packages.lock.json, .csproj, Cargo.lock/.toml, Gemfile.lock, composer.lock/.json, pubspec.lock/.yaml, mix.lock)", dir)
+		return nil, fmt.Errorf("nenhum manifesto conhecido em %s (go.mod, package.json/lock, pom.xml, gradle.lockfile, packages.lock.json, .csproj, Cargo.lock/.toml, Gemfile.lock, composer.lock/.json, pubspec.lock/.yaml, mix.lock, .jar)", dir)
 	}
 	// Remove duplicadas (pacote+versão+ecossistema).
 	vistas := map[string]bool{}
@@ -197,6 +202,21 @@ func Escanear(idx *indice.Indice, dir string) (*Relatorio, error) {
 				"ecossistema %s não coletado no índice: dependências dele não foram verificadas; rode `vulnscan coletar --ecossistemas %s`",
 				dep.Ecossistema, dep.Ecossistema))
 		}
+	}
+	// Jar sem versão identificável não some nem vira achado falso:
+	// versao.Avaliar com versão vazia devolve Incerta, então ele só
+	// gera achado (marcado incerto) se o pacote tiver registro no
+	// índice; o aviso deixa a limitação explícita no relatório.
+	jarsSemVersao := 0
+	for _, dep := range deps {
+		if strings.HasPrefix(dep.Origem, "jar: ") && dep.Versao == "" {
+			jarsSemVersao++
+		}
+	}
+	if jarsSemVersao > 0 {
+		rel.Avisos = append(rel.Avisos, fmt.Sprintf(
+			"%d jar(s) sem versão identificável: não foi possível confirmar se estão afetados; achado incerto só aparece se o pacote tiver registro no índice",
+			jarsSemVersao))
 	}
 	sort.Strings(rel.Avisos)
 	for _, dep := range deps {

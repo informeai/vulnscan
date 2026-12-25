@@ -27,13 +27,23 @@ func main() {
 func rodar(args []string) error {
 	if len(args) == 0 {
 		uso()
-		return fmt.Errorf("informe um comando: coletar, escanear ou status")
+		return fmt.Errorf("informe um comando: coletar, escanear, explicar, perguntar, analisar, alertas, cve ou status")
 	}
 	switch args[0] {
 	case "coletar":
 		return cmdColetar(args[1:])
 	case "escanear":
 		return cmdEscanear(args[1:])
+	case "explicar":
+		return cmdExplicar(args[1:])
+	case "perguntar":
+		return cmdPerguntar(args[1:])
+	case "analisar":
+		return cmdAnalisar(args[1:])
+	case "alertas":
+		return cmdAlertas(args[1:])
+	case "cve":
+		return cmdCVE(args[1:])
 	case "status":
 		return cmdStatus(args[1:])
 	case "-h", "--help", "ajuda":
@@ -49,13 +59,27 @@ func uso() {
 	fmt.Println(`vulnscan — vulnerabilidades das suas dependências, com dados públicos e tudo local
 
 Uso:
-  vulnscan coletar [--dados DIR] [--ecossistemas Go,npm,PyPI]
+  vulnscan coletar [--dados DIR] [--ecossistemas Go,npm,PyPI] [--nvd]
   vulnscan escanear <dir-do-projeto> [--dados DIR] [--json]
+  vulnscan explicar <dir> [--sem-modelo] [--modelo-url URL] [--modelo NOME]
+  vulnscan perguntar "<pergunta>" [--sem-modelo]
+  vulnscan analisar <dir> [--sem-modelo]
+  vulnscan alertas <dir>
+  vulnscan cve CVE-AAAA-NNNN
   vulnscan status [--dados DIR]
 
-coletar   baixa/atualiza o índice (CISA KEV, EPSS, OSV) só com o diff
-escanear  lê os manifestos do projeto e cruza com o índice, priorizado
+coletar   baixa/atualiza o índice (CISA KEV, EPSS, OSV; --nvd inclui NVD) só com o diff
+escanear  lê os manifestos (e .jar) do projeto e cruza com o índice, priorizado
+explicar  scan + modelo local explica/prioriza citando CVE/KEV/EPSS
+perguntar busca semântica no índice + resposta do modelo local com fontes
+analisar  regras CWE no código-fonte + revisão do modelo local
+alertas   o que mudou na última coleta e afeta este projeto
+cve       ficha local do CVE (NVD) enriquecida com KEV/EPSS
 status    mostra fontes, contagens e o diff da última coleta
+
+Modelo local (opcional): Ollama em http://localhost:11434 por padrão
+(qwen2.5-coder:3b; embedding multilingual-e5-small). Sem modelo, a busca
+cai para lexical e --sem-modelo mostra só contexto/trechos.
 
 Ecossistemas OSV: Go, npm (inclui React), PyPI, Maven (Java), NuGet (.NET),
 crates.io (Rust), RubyGems (Ruby), Packagist (PHP), Pub (Dart/Flutter),
@@ -79,6 +103,7 @@ func cmdColetar(args []string) error {
 	fs := flag.NewFlagSet("coletar", flag.ContinueOnError)
 	dados := fs.String("dados", "", "diretório do índice (padrão: config do usuário)")
 	ecos := fs.String("ecossistemas", "", "ecossistemas OSV separados por vírgula, ou \"todos\" (padrão leve Go,npm,PyPI; npm/Maven são grandes)")
+	comNVD := fs.Bool("nvd", false, "incluir a ficha completa do NVD (incremental; sem chave é mais lento)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -119,6 +144,17 @@ func cmdColetar(args []string) error {
 	}
 	for _, nota := range rel.Notas {
 		fmt.Println(" ", nota)
+	}
+	if *comNVD {
+		diff, nota, err := coletor.Novo().ColetarNVD(idx, coletor.OpcoesNVD{Chave: os.Getenv("NVD_API_KEY")})
+		if err != nil {
+			return fmt.Errorf("NVD: %w (o restante da coleta foi gravado)", err)
+		}
+		fmt.Printf("  %-16s novos %d · atualizados %d · removidos %d · inalterados %d\n",
+			"nvd", diff.Novos, diff.Atualizados, diff.Removidos, diff.Inalterados)
+		if nota != "" {
+			fmt.Println(" ", nota)
+		}
 	}
 	fmt.Println("Índice em", idx.Dir)
 	return nil

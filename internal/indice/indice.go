@@ -79,13 +79,46 @@ type RegistroOSV struct {
 	Hash       string
 }
 
+// FichaCVE é a ficha completa de um CVE vinda do NVD.
+type FichaCVE struct {
+	ID          string
+	Descricao   string
+	CVSS        float64
+	CVSSVersao  string
+	Severidade  string
+	CWEs        []string
+	Referencias []string
+	Publicado   string
+	Modificado  string
+	Hash        string
+}
+
+// Mudanca registra um registro novo/atualizado/removido da última coleta,
+// para o comando alertas cruzar o diff com as dependências do projeto.
+type Mudanca struct {
+	Fonte  string    `json:"fonte"` // kev, osv-<eco>, nvd
+	ID     string    `json:"id"`
+	Tipo   string    `json:"tipo"` // novo, atualizado, removido
+	Quando time.Time `json:"quando"`
+}
+
+// Vetor é o embedding persistido de um documento do índice vetorial.
+type Vetor struct {
+	Hash    string
+	Modelo  string
+	Valores []float32
+}
+
 // Indice é o conjunto em memória + diretório de dados.
 type Indice struct {
-	Dir  string
-	Meta Meta
-	KEV  map[string]EntradaKEV
-	EPSS map[string]ScoreEPSS
-	OSV  map[string]map[string]RegistroOSV // ecossistema -> id -> registro
+	Dir      string
+	Meta     Meta
+	KEV      map[string]EntradaKEV
+	EPSS     map[string]ScoreEPSS
+	OSV      map[string]map[string]RegistroOSV // ecossistema -> id -> registro
+	NVD      map[string]FichaCVE
+	Vetores  map[string]Vetor // docID -> vetor
+	Mudancas []Mudanca        // diff detalhado da última coleta
 }
 
 // HashRegistro calcula o hash canônico de um registro bruto.
@@ -111,10 +144,12 @@ func DirPadrao() (string, error) {
 // Abrir carrega o índice do diretório (cria a estrutura se não existir).
 func Abrir(dir string) (*Indice, error) {
 	idx := &Indice{
-		Dir:  dir,
-		KEV:  map[string]EntradaKEV{},
-		EPSS: map[string]ScoreEPSS{},
-		OSV:  map[string]map[string]RegistroOSV{},
+		Dir:     dir,
+		KEV:     map[string]EntradaKEV{},
+		EPSS:    map[string]ScoreEPSS{},
+		OSV:     map[string]map[string]RegistroOSV{},
+		NVD:     map[string]FichaCVE{},
+		Vetores: map[string]Vetor{},
 	}
 	idx.Meta.Fontes = map[string]*FonteMeta{}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -139,6 +174,15 @@ func Abrir(dir string) (*Indice, error) {
 		return nil, err
 	}
 	if err := lerGob(filepath.Join(dir, "epss.gob"), &idx.EPSS); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := lerGob(filepath.Join(dir, "nvd.gob"), &idx.NVD); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := lerGob(filepath.Join(dir, "vetores.gob"), &idx.Vetores); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := lerJSON(filepath.Join(dir, "mudancas.json"), &idx.Mudancas); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	arquivos, _ := filepath.Glob(filepath.Join(dir, "osv-*.gob"))
@@ -183,6 +227,15 @@ func (idx *Indice) Salvar() error {
 		return err
 	}
 	if err := escreverGob(filepath.Join(idx.Dir, "epss.gob"), idx.EPSS); err != nil {
+		return err
+	}
+	if err := escreverGob(filepath.Join(idx.Dir, "nvd.gob"), idx.NVD); err != nil {
+		return err
+	}
+	if err := escreverGob(filepath.Join(idx.Dir, "vetores.gob"), idx.Vetores); err != nil {
+		return err
+	}
+	if err := escreverJSON(filepath.Join(idx.Dir, "mudancas.json"), idx.Mudancas); err != nil {
 		return err
 	}
 	for eco, registros := range idx.OSV {
